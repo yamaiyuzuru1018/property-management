@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>小区物业管理系统</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f5f4;color:#20302d;font:16px/1.55 system-ui,sans-serif}main{width:min(1120px,100% - 32px);margin:34px auto}h1{font-size:clamp(28px,5vw,40px);margin:0 0 8px}p.lead{color:#596964;margin-top:0}nav,form,.actions{display:flex;flex-wrap:wrap;align-items:end;gap:9px}nav{margin:20px 0}section{background:#fff;border:1px solid #d8e2dd;border-radius:12px;padding:18px;margin:14px 0}h2{font-size:20px;margin:0 0 12px}label{display:grid;gap:4px;min-width:145px;flex:1}button,input,select,textarea{font:inherit;color:inherit;background:white;border:1px solid #9dafa6;border-radius:7px;padding:8px 10px}button{cursor:pointer}button:disabled{opacity:.55;cursor:default}.primary,button[aria-current=true]{background:#24695b;color:white;border-color:#24695b}textarea{resize:vertical;min-height:65px}.table{overflow:auto}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px;border-bottom:1px solid #e0e8e4;white-space:pre-wrap;overflow-wrap:anywhere;vertical-align:top}.actions{align-items:center}.actions button{padding:5px 8px}p[role=status]{min-height:24px}.error{color:#a32626}[v-cloak]{display:none}
+</style>
+<main id="app" v-cloak>
+ <h1>小区物业管理系统</h1><p class="lead">集中管理业主住房、收费、报修、访客、车位和社区活动。</p>
+ <nav aria-label="功能模块"><button v-for="(m,k) in modules" :key="k" :aria-current="String(active===k)" :disabled="busy" @click="switchTo(k)">{{m.label}}</button></nav>
+ <p role="status" :class="{error:failed}">{{message}}</p>
+ <section v-if="module.fields.length"><h2>{{editing?'编辑':'新增'}}{{module.label}}</h2><form @submit.prevent="save">
+  <label v-for="f in module.fields" :key="f.key">{{f.label}}
+   <select v-if="f.ref" v-model="draft[f.key]" :required="!f.optional"><option value="">{{f.optional?'不指定':'请选择'}}</option><option v-for="r in data[f.ref]" :key="r.id" :value="r.id">{{caption(f.ref,r)}}</option></select>
+   <textarea v-else-if="f.long" v-model.trim="draft[f.key]" :maxlength="f.max||1500" required></textarea>
+   <input v-else v-model.trim="draft[f.key]" :type="f.type||'text'" :maxlength="f.max||150" :min="f.type==='number'?'0.01':undefined" :step="f.type==='number'?'0.01':undefined" required>
+  </label><button class="primary" :disabled="busy">{{editing?'保存':'新增'}}</button><button v-if="editing" type="button" @click="reset">取消</button>
+ </form></section>
+ <section v-if="action"><h2>{{actionTitle}}</h2><form @submit.prevent="submitAction">
+  <label v-if="['unit','parking'].includes(action.kind)">选择业主<select v-model="actionData.owner_id" required><option value="">请选择</option><option v-for="o in data.owners" :key="o.id" :value="o.id">{{o.name}}（{{o.phone}}）</option></select></label>
+  <label v-if="action.kind==='review'">审核结果<select v-model="actionData.status" required><option value="">请选择</option><option value="APPROVED">通过</option><option value="REJECTED">拒绝</option></select></label>
+  <label v-if="action.kind==='finish'">维修人员<input v-model.trim="actionData.staff" required maxlength="80"></label>
+  <label v-if="['finish','reply'].includes(action.kind)">{{action.kind==='finish'?'处理结果':'回复内容'}}<textarea v-model.trim="actionData.result" required maxlength="1500"></textarea></label>
+  <button class="primary" :disabled="busy">提交</button><button type="button" @click="action=null">取消</button>
+ </form></section>
+ <section><h2>{{module.label}}列表</h2><label>筛选<input type="search" v-model.trim="filter" placeholder="输入关键字"></label>
+  <p v-if="!visible.length">暂无匹配记录</p><div v-else class="table"><table><thead><tr><th v-for="f in shown" :key="f.key">{{f.label}}</th><th>操作</th></tr></thead><tbody>
+   <tr v-for="row in visible" :key="row.id"><td v-for="f in shown" :key="f.key">{{display(f,row)}}</td><td><div class="actions">
+    <template v-if="canEdit(row)"><button :disabled="busy" @click="edit(row)">编辑</button><button :disabled="busy" @click="remove(row)">删除</button></template>
+    <button v-if="active==='charges'&&row.status==='UNPAID'" :disabled="busy" @click="run(()=>api('charges/'+row.id+'/pay','POST'))">登记缴费</button>
+    <button v-if="active==='repairs'&&row.status==='PENDING'" :disabled="busy" @click="run(()=>api('repairs/'+row.id+'/accept','POST'))">受理</button>
+    <button v-if="active==='repairs'&&row.status==='ACCEPTED'" :disabled="busy" @click="begin('finish',row)">登记完成</button>
+    <button v-if="active==='suggestions'&&row.status==='OPEN'" :disabled="busy" @click="begin('reply',row)">回复</button>
+    <template v-if="active==='visitors'&&row.status==='PENDING'"><button @click="begin('review',row)">审核</button></template>
+    <button v-if="active==='visitors'&&row.status==='APPROVED'" @click="run(()=>api('visitors/'+row.id+'/complete','POST'))">登记离开</button>
+    <button v-if="active==='housing_units'&&!row.owner_id" @click="begin('unit',row)">关联业主</button><button v-if="active==='housing_units'&&row.owner_id" @click="run(()=>api('housing_units/'+row.id+'/vacate','POST'))">解除业主</button>
+    <button v-if="active==='parking_spaces'&&row.status==='AVAILABLE'" @click="begin('parking',row)">分配车位</button><button v-if="active==='parking_spaces'&&row.status==='ASSIGNED'" @click="run(()=>api('parking_spaces/'+row.id+'/release','POST'))">释放车位</button>
+   </div></td></tr>
+  </tbody></table></div>
+ </section>
+</main>
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+<script>
+const f=(key,label,props={})=>({key,label,...props}),ref=(key,label,target,optional=false)=>f(key,label,{ref:target,optional}),long=(key,label)=>f(key,label,{long:true});
+const modules={
+ owners:{label:'业主信息',fields:[f('name','姓名',{max:80}),f('phone','联系电话',{max:40}),f('identity_no','证件编号',{max:40})],extra:[f('created_at','登记时间')]},
+ housing_units:{label:'住房信息',fields:[f('building','楼栋',{max:80}),f('unit_no','房号',{max:80}),f('area','建筑面积',{type:'number'}),ref('owner_id','业主','owners',true)],extra:[]},
+ charges:{label:'物业收费',fields:[ref('owner_id','业主','owners'),ref('unit_id','住房','housing_units'),f('item','收费项目',{max:100}),f('amount','金额',{type:'number'}),f('due_on','到期日',{type:'date'})],extra:[f('status','状态'),f('paid_at','缴费时间')]},
+ repairs:{label:'用户报修',fields:[ref('owner_id','业主','owners'),ref('unit_id','住房','housing_units'),long('content','问题描述')],extra:[f('status','状态'),f('staff','维修人员'),f('result','处理结果'),f('created_at','提交时间')]},
+ suggestions:{label:'投诉建议',fields:[ref('owner_id','业主','owners'),f('title','标题',{max:150}),long('content','内容')],extra:[f('status','状态'),f('reply','物业回复'),f('created_at','提交时间')]},
+ visitors:{label:'小区访客',fields:[f('visitor_name','访客姓名',{max:80}),f('phone','联系电话',{max:40}),ref('unit_id','访问住房','housing_units'),f('visit_on','来访日期',{type:'date'}),f('purpose','来访事由',{max:500})],extra:[f('status','状态')]},
+ parking_spaces:{label:'车位管理',fields:[f('code','车位编号',{max:80}),f('location','位置',{max:150}),f('monthly_fee','月租金额',{type:'number'})],extra:[ref('owner_id','使用业主','owners',true),f('status','状态')]},
+ community_affairs:{label:'社区家事',fields:[f('title','事项名称',{max:150}),f('category','事项分类',{max:80}),long('content','事项说明'),f('organizer','负责人',{max:80}),f('event_date','日期',{type:'date'})],extra:[f('status','状态')]},
+};
+const labels={PENDING:'待受理',ACCEPTED:'维修中',COMPLETED:'已完成',OPEN:'待回复',REPLIED:'已回复',UNPAID:'待缴费',PAID:'已缴费',APPROVED:'已通过',REJECTED:'已拒绝',AVAILABLE:'空闲',ASSIGNED:'已分配'};
+Vue.createApp({data:()=>({modules,active:'owners',data:Object.fromEntries(Object.keys(modules).map(k=>[k,[]])),draft:{},editing:null,action:null,actionData:{},filter:'',busy:false,failed:false,message:''}),computed:{module(){return this.modules[this.active]},shown(){return this.module.fields.concat(this.module.extra||[])},visible(){return this.data[this.active].filter(r=>this.shown.some(f=>String(this.display(f,r)).toLowerCase().includes(this.filter.toLowerCase())))},actionTitle(){return ({unit:'关联住房业主',parking:'分配车位',review:'审核访客预约',finish:'完成报修',reply:'回复投诉或建议'})[this.action?.kind]||''}},mounted(){this.reset();this.run(this.load)},methods:{
+ async api(path,method='GET',body){const res=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});if(!res.ok){const err=await res.json().catch(()=>({}));throw Error(err.error||'请求失败（HTTP '+res.status+'）')}if(method==='GET')return res.json()},
+ async run(fn){if(this.busy)return;this.busy=true;this.failed=false;this.message='';try{await fn();this.message='操作完成';await this.load()}catch(e){this.message=e.message;this.failed=true}finally{this.busy=false}},
+ async load(){const keys=Object.keys(this.modules),rows=await Promise.all(keys.map(k=>this.api(k)));keys.forEach((k,i)=>this.data[k]=rows[i])},
+ reset(){this.editing=null;this.draft=Object.fromEntries(this.module.fields.map(f=>[f.key,'']))},switchTo(k){this.active=k;this.filter='';this.action=null;this.message='';this.reset()},caption(kind,row){if(kind==='owners')return row.name+' · '+row.phone;if(kind==='housing_units')return row.building+' '+row.unit_no;return row.name||row.title||row.code},display(f,row){const v=row[f.key];if(f.ref){const x=this.data[f.ref].find(a=>a.id===v);return x?this.caption(f.ref,x):(v??'未分配')}return f.key==='status'?(labels[v]||v):v??''},canEdit(row){return !(['charges','repairs','suggestions','visitors'].includes(this.active))||({charges:row.status==='UNPAID',repairs:row.status==='PENDING',suggestions:row.status==='OPEN',visitors:row.status==='PENDING'})[this.active]},edit(row){this.action=null;this.editing=row.id;this.draft=Object.fromEntries(this.module.fields.map(f=>[f.key,row[f.key]??'']))},async save(){const body={...this.draft};for(const f of this.module.fields)if(f.ref&&body[f.key]==='')body[f.key]=null;await this.run(()=>this.api(this.active+(this.editing?'/'+this.editing:''),this.editing?'PUT':'POST',body));this.reset()},async remove(row){if(!confirm('确认删除这条记录？'))return;await this.run(()=>this.api(this.active+'/'+row.id,'DELETE'))},begin(kind,row){this.action={kind,id:row.id};this.actionData=kind==='review'?{status:''}:{}},async submitAction(){const {kind,id}=this.action;let path,payload=this.actionData;if(kind==='unit')path='housing_units/'+id+'/assign';else if(kind==='parking')path='parking_spaces/'+id+'/assign';else if(kind==='review')path='visitors/'+id+'/review';else if(kind==='finish'){path='repairs/'+id+'/finish';payload={staff:this.actionData.staff,result:this.actionData.result}}else{path='suggestions/'+id+'/reply';payload={reply:this.actionData.result}}await this.run(()=>this.api(path,'POST',payload));this.action=null}
+ }}).mount('#app');
+</script>
+</html>
